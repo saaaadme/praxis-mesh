@@ -8,6 +8,7 @@ import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -175,6 +176,9 @@ async def documentation(query):
     return 'Context7 开发文档（非全网搜索）\n' + doc
 
 
+SITE = re.compile(r'(?:^|\s)site:([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?=\s|$)', re.I | re.ASCII)
+
+
 async def web_rss(query):
     async with httpx.AsyncClient(proxy=PROXY, trust_env=False, follow_redirects=False, timeout=10) as http:
         async with http.stream('GET', 'https://www.bing.com/search', params={'q': query, 'format': 'rss'}) as response:
@@ -193,16 +197,26 @@ async def web_rss(query):
         feed = ElementTree.fromstring(raw.decode('utf-8'))
     except (UnicodeError, ElementTree.ParseError):
         raise ResearchError('搜索结果不是有效 RSS') from None
+    # Bing RSS can ignore site: and return other domains even among the first five.
+    sites = SITE.findall(query.lower())
     results = []
     for item in feed.findall('./channel/item'):
         link = (item.findtext('link') or '').strip()
+        if sites:
+            try:
+                url = urlsplit(link)
+            except ValueError:
+                continue
+            host = url.hostname or ''
+            if url.username is not None or not any(host == site or host.endswith('.' + site) for site in sites):
+                continue
         title = (item.findtext('title') or '').strip()
         if title and re.fullmatch(r'https?://[^\s<>]+', link):
             results.append(f'{title[:300]}\n{link[:1500]}\n{(item.findtext("description") or "")[:1000]}')
             if len(results) == 5:
                 break
     if not results:
-        raise ResearchError('没有可用的网页结果')
+        raise ResearchError('指定站点没有可用结果' if sites else '没有可用的网页结果')
     return 'Bing RSS 网页摘要\n' + '\n\n'.join(results)
 
 
@@ -239,7 +253,7 @@ async def search(name, args):
     query = args['query']
     try:
         async with asyncio.timeout(7):
-            text = await documentation(query)
+            text = None if SITE.search(query) else await documentation(query)
     except (ValueError, TimeoutError, httpx.HTTPError, ResearchError, McpError, ExceptionGroup) as exc:
         notice += '备用文档检索失败：' + fault(exc) + '；'
         text = None
@@ -249,7 +263,7 @@ async def search(name, args):
                 text = await web_rss(query)
         except Exception as exc:
             raise ResearchError(notice + '备用网页检索失败：' + fault(exc)) from None
-    return notice + '本次来源：' + text
+    return '本次来源：' + text
 
 
 if __name__=='__main__':

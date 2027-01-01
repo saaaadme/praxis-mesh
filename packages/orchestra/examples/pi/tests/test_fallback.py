@@ -53,7 +53,8 @@ class Search(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.COOLDOWN.read_text(),'2000022700')
             self.assertEqual(run.await_args_list[2].args[1]['libraryId'],'/example/library')
             self.clock.return_value+=100
-            self.assertIn('22600',await search())
+            self.assertEqual(await search(),'本次来源：Context7 开发文档（非全网搜索）\nmore docs')
+            self.assertEqual(r.remaining(),22600)
             self.clock.return_value+=22600
             self.assertEqual(await search(),'Exa back')
             self.assertEqual([c.args[0] for c in run.await_args_list],['web_search_exa','resolve-library-id','query-docs','resolve-library-id','query-docs','web_search_exa'])
@@ -71,8 +72,7 @@ class Search(unittest.IsolatedAsyncioTestCase):
             with self.subTest(error=type(error).__name__), patch.object(r, 'run', side_effect=error), \
                     patch.object(r, 'web_rss', return_value='Bing RSS fixture') as rss:
                 reply = await search('weather')
-                self.assertIn('Exa 暂时不可用', reply)
-                self.assertIn('本次来源：Bing RSS', reply)
+                self.assertEqual(reply, '本次来源：Bing RSS fixture')
                 self.assertNotIn('secret', reply)
                 rss.assert_awaited_once_with('weather')
                 self.assertFalse(r.COOLDOWN.exists())
@@ -103,17 +103,17 @@ class Search(unittest.IsolatedAsyncioTestCase):
             rss.assert_not_called()
         self.assertEqual(r.remaining(),22700)
 
-    async def rss(self,code,mime,data):
+    async def rss(self,code,mime,data,query='public query'):
         r.remember(22700)
         def endpoint(req):
             self.assertEqual(req.url.host,'www.bing.com')
-            self.assertEqual(req.url.params['q'],'public query')
+            self.assertEqual(req.url.params['q'],query)
             self.assertNotIn('authorization', req.headers)
             return httpx.Response(code,headers={'Content-Type':mime},content=data)
         client=httpx.AsyncClient(transport=httpx.MockTransport(endpoint),trust_env=False)
         with patch.object(httpx,'AsyncClient',return_value=client) as constructor,patch.object(r,'run') as run:
             try:
-                return await search('public query')
+                return await search(query)
             finally:
                 run.assert_not_called()
                 constructor.assert_called_once_with(proxy='http://127.0.0.1:7890',trust_env=False,follow_redirects=False,timeout=10)
@@ -122,6 +122,21 @@ class Search(unittest.IsolatedAsyncioTestCase):
         reply=await self.rss(200,'text/xml; charset=utf-8',b'<rss><channel><item><title>T</title><link>https://example.org</link><description>OK</description></item></channel></rss>')
         self.assertIn('https://example.org',reply)
         self.assertIn('Bing RSS',reply)
+
+    async def test_rss_site_filter_before_result_limit(self):
+        query = 'Example API site:Example.org'
+        def feed(hosts):
+            items = ''.join(f'<item><title>T</title><link>https://{host}/</link></item>' for host in hosts)
+            return f'<rss><channel>{items}</channel></rss>'.encode()
+        wrong = ['example.org.invalid','notexample.org','example.org:pw@other.invalid',
+                 'other.invalid@example.org','[invalid','other.invalid']
+        reply = await self.rss(200,'text/xml',feed(wrong + ['example.org','docs.example.org']),query)
+        self.assertTrue(reply.startswith('本次来源：Bing RSS'))
+        self.assertEqual(reply.count('https://'),2)
+        self.assertIn('https://example.org/',reply)
+        self.assertIn('https://docs.example.org/',reply)
+        with self.assertRaisesRegex(r.ResearchError,'Exa 匿名限流.*22700.*指定站点没有可用结果'):
+            await self.rss(200,'text/xml',feed(wrong),query)
 
     async def test_challenge_not_search_success(self):
         for code in (202,200):
