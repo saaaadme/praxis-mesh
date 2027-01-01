@@ -206,29 +206,47 @@ async def web_rss(query):
     return 'Bing RSS 网页摘要\n' + '\n\n'.join(results)
 
 
+def transient(exc):
+    # MCP wraps transport failures in task groups. Never downgrade an auth
+    # refusal, protocol bug or cancellation mixed in with a timeout.
+    if isinstance(exc, ExceptionGroup):
+        return all(transient(child) for child in exc.exceptions)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (408, 502, 503, 504)
+    return isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.NetworkError,
+                            httpx.RemoteProtocolError))
+
+
 async def search(name, args):
     if name != 'web_search_exa':
         return await run(name, args)
     wait = remaining()
     if not wait:
         try:
-            return await run(name, args)
+            # Leave room within the 35 s process budget for both fallbacks.
+            async with asyncio.timeout(16):
+                return await run(name, args)
         except Exception as exc:
             wait = rate_delay(exc)
-            if wait is None:
+            if wait is not None:
+                remember(wait)
+            elif transient(exc):
+                notice = 'Exa 暂时不可用：' + fault(exc) + '；'
+            else:
                 raise
-            remember(wait)
-    notice = f'Exa 匿名限流（约 {wait} 秒后恢复尝试）；'
+    if wait is not None:
+        notice = f'Exa 匿名限流（约 {wait} 秒后恢复尝试）；'
     query = args['query']
     try:
-        async with asyncio.timeout(14):
+        async with asyncio.timeout(7):
             text = await documentation(query)
     except (ValueError, TimeoutError, httpx.HTTPError, ResearchError, McpError, ExceptionGroup) as exc:
         notice += '备用文档检索失败：' + fault(exc) + '；'
         text = None
     if not text:
         try:
-            text = await web_rss(query)
+            async with asyncio.timeout(10):
+                text = await web_rss(query)
         except Exception as exc:
             raise ResearchError(notice + '备用网页检索失败：' + fault(exc)) from None
     return notice + '本次来源：' + text

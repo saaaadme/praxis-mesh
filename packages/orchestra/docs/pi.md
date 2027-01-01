@@ -23,7 +23,7 @@
 
 ## 可选：匿名公开检索
 
-[检索扩展示例](../examples/pi/research.ts) 独立于派工扩展，不随网关安装。仅在允许向第三方发送**公开词汇**时启用。`web_search` 默认使用 Exa；明确限流时按 `Retry-After` 在本机冷却，缺少有效期限时等 60 秒。冷却中，名称明确的 API / SDK 文档查询优先用 Context7，同名文档未命中或文档服务不可用时，以及其他查询，使用 Bing RSS 摘要。返回值标明实际来源，不代表 Exa 已恢复。`library_docs` 始终只用 Context7。首次没有缓存不是错误；验证页不是搜索结果。不会为 Exa 的 401/403 切换来源。
+[检索扩展示例](../examples/pi/research.ts) 独立于派工扩展，不随网关安装。仅在允许向第三方发送**公开词汇**时启用。`web_search` 默认使用 Exa；明确限流时按 `Retry-After` 在本机冷却，缺少有效期限时等 60 秒。冷却中，或 [Exa MCP](https://github.com/exa-labs/exa-mcp-server) 超时、连接中断、返回 HTTP 408/502/503/504 时，名称明确的 API / SDK 文档查询优先用 Context7，同名文档未命中或文档服务不可用时，以及其他查询，使用 Bing RSS 摘要。临时网络故障不写限流记录。35 秒总预算内，Exa 最多 16 秒、备用文档最多 7 秒、RSS 最多 10 秒，避免首个超时耗尽全部时间。返回值标明实际来源，不代表 Exa 已恢复。`library_docs` 始终只用 Context7。首次没有缓存不是错误；验证页不是搜索结果。不会为 Exa 的 401/403 切换来源。
 
 Linux 示例要求 Python ≥3.12、[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) `>=1.30,<2`（MIT）和 [HTTPX](https://github.com/encode/httpx) `>=0.27,<1`（BSD-3-Clause）。检查 `examples/pi/research.ts` 的 Python 路径（默认是 uv 安装的 PraxisMesh 工具环境）和 `examples/pi/public_research.py` 的 `PROXY`（默认 `http://127.0.0.1:7890`）。不继承代理环境变量，不读取认证配置。只在可信目录启用，输入过滤不能代替隐私审查；远端结果不可信。冷却文件 `~/.cache/pi-public-research/exa-until` 只记录到期时间，Pi 自己仍可能保存调用记录。
 

@@ -26,6 +26,10 @@ def search(query='Example Library API documentation'):
     return r.search(*r.prepare(dict(tool='web_search_exa', query=query)))
 
 
+async def lambda_slow(*args):
+    await asyncio.sleep(1)
+
+
 class Search(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -61,8 +65,30 @@ class Search(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.rate_delay(r.ResearchError(r.service_error('Too many requests'))),60)
         self.assertIsNone(r.rate_delay(ExceptionGroup('mixed',[status(429),status(403)])))
 
+    async def test_transient_fallback_does_not_start_cooldown(self):
+        for error in [TimeoutError(), httpx.ReadTimeout('secret'), httpx.ConnectError('secret'),
+                      ExceptionGroup('sdk', [httpx.RemoteProtocolError('secret')]), status(503)]:
+            with self.subTest(error=type(error).__name__), patch.object(r, 'run', side_effect=error), \
+                    patch.object(r, 'web_rss', return_value='Bing RSS fixture') as rss:
+                reply = await search('weather')
+                self.assertIn('Exa 暂时不可用', reply)
+                self.assertIn('本次来源：Bing RSS', reply)
+                self.assertNotIn('secret', reply)
+                rss.assert_awaited_once_with('weather')
+                self.assertFalse(r.COOLDOWN.exists())
+
+    async def test_deadlines_and_failed_backup(self):
+        timeout = asyncio.timeout
+        with patch.object(r.asyncio, 'timeout', side_effect=lambda seconds: timeout(0)), \
+                patch.object(r, 'run', side_effect=lambda_slow), \
+                patch.object(r, 'web_rss', side_effect=lambda_slow):
+            with self.assertRaisesRegex(r.ResearchError, 'Exa 暂时不可用：请求超时.*备用文档检索失败.*备用网页检索失败'):
+                await search()
+        self.assertFalse(r.COOLDOWN.exists())
+
     async def test_no_fallback_on_auth_or_cancel(self):
-        for error in [status(401),status(403),asyncio.CancelledError()]:
+        for error in [status(401),status(403),asyncio.CancelledError(),
+                      ExceptionGroup('mixed', [httpx.ReadTimeout(''), status(403)])]:
             with patch.object(r,'run',side_effect=error),patch.object(r,'web_rss') as rss:
                 with self.assertRaises(type(error)):
                     await search('weather')
